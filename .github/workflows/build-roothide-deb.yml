@@ -91,11 +91,18 @@ jobs:
         run: |
           set -euxo pipefail
           if [ "$RUNNER_OS" = "Linux" ]; then
-            sudo apt-get update
-            sudo apt-get install -y build-essential fakeroot rsync curl perl zip git \
-              libxml2 libtinfo6 xz-utils dpkg ca-certificates
+            # Hosted Ubuntu runners already ship build-essential, curl, git,
+            # perl, zip, rsync, dpkg, libxml2, libtinfo6 and xz-utils. The Theos
+            # installer installs its own dependencies too, so an unreachable apt
+            # mirror must NOT abort the build here (set -e would otherwise kill
+            # the job before Theos is even cloned).
+            sudo apt-get update -qq \
+              || echo "::warning::apt-get update failed; continuing with preinstalled packages"
+            sudo apt-get install -y -qq fakeroot dpkg xz-utils \
+              || echo "::warning::apt-get install failed; continuing with preinstalled packages"
           else
-            brew install ldid xz dpkg
+            brew install ldid xz dpkg \
+              || echo "::warning::brew install failed; continuing with preinstalled packages"
           fi
           # roothide packages MUST be built with the roothide fork of Theos.
           bash -c "$(curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos)"
