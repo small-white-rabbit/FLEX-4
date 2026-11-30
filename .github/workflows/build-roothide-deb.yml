@@ -1,0 +1,202 @@
+name: Build roothide DEB
+
+run-name: roothide / ${{ github.event_name }} / ${{ github.sha }}
+
+on:
+  push:
+    branches:
+      - rootless
+      - main
+      - master
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE*'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Runner OS. ubuntu-latest is the default; macos-latest is the fallback if the Linux toolchain or SDK fails.'
+        required: false
+        default: 'ubuntu-latest'
+        type: choice
+        options:
+          - ubuntu-latest
+          - macos-latest
+      flex_ref:
+        description: 'FLEX submodule revision: "pinned" = the gitlink recorded by this repo (safest), "master" = upstream FLEXTool/FLEX HEAD, or a commit SHA.'
+        required: false
+        default: 'pinned'
+        type: string
+      publish_release:
+        description: 'Also publish the .deb to a GitHub Release (manual runs only).'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: build-roothide-deb-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build FLEXing (roothide)
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    env:
+      # install-theos skips its only interactive prompt when CI is non-empty.
+      CI: 1
+      THEOS: ${{ github.workspace }}/theos
+      THEOS_PACKAGE_SCHEME: roothide
+      ARCHS: arm64
+      FLEX_REF: ${{ inputs.flex_ref || 'pinned' }}
+
+    steps:
+      - name: Check out repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Select FLEX submodule revision
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ref="${FLEX_REF:-pinned}"
+          echo "Requested FLEX ref: $ref"
+          if [ "$ref" = "pinned" ]; then
+            echo "Using the gitlink pinned by this repository:"
+            git submodule status libflex/FLEX
+          else
+            # checkout@v4 may create a shallow submodule; unshallow before checking out another ref.
+            git -C libflex/FLEX fetch --unshallow origin || git -C libflex/FLEX fetch origin
+            if [ "$ref" = "master" ]; then
+              git -C libflex/FLEX checkout --detach origin/master
+            else
+              git -C libflex/FLEX checkout --detach "$ref"
+            fi
+            echo "FLEX submodule now at:"
+            git -C libflex/FLEX log -1 --pretty='%h %ad %s' --date=short
+          fi
+          echo "Reflex submodule (not built by the root Makefile):"
+          git submodule status libreflex/Reflex || true
+
+      - name: Install roothide/theos
+        shell: bash
+        env:
+          # install-sdk queries api.github.com for the latest theos/sdks release;
+          # an authenticated request avoids the unauthenticated 60 req/hour limit.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euxo pipefail
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y build-essential fakeroot rsync curl perl zip git \
+              libxml2 libtinfo6 xz-utils dpkg ca-certificates
+          else
+            brew install ldid xz dpkg
+          fi
+          # roothide packages MUST be built with the roothide fork of Theos.
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos)"
+          test -d "$THEOS"
+          test -d "$THEOS/sdks"
+          ls -la "$THEOS/sdks"
+          echo "roothide/theos HEAD: $(git -C "$THEOS" rev-parse HEAD)"
+
+      - name: Record build inputs
+        shell: bash
+        run: |
+          set -euxo pipefail
+          echo "FLEX  : $(git -C libflex/FLEX rev-parse HEAD)"
+          echo "Reflex: $(git -C libreflex/Reflex rev-parse HEAD 2>/dev/null || echo 'not checked out')"
+          echo "Theos : $(git -C "$THEOS" rev-parse HEAD)"
+          echo "Scheme: $THEOS_PACKAGE_SCHEME"
+          echo "Archs : $ARCHS"
+
+      - name: Build roothide package
+        shell: bash
+        run: |
+          set -euxo pipefail
+          # Both Makefiles default the scheme to rootless via ?=, so this command-line
+          # assignment selects roothide and is inherited by sub-makes via MAKEFLAGS.
+          # ARCHS=arm64 matches the arm64 slice declared in ./control and avoids the arm64e ABI.
+          make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64
+          ls -la packages
+          for deb in packages/*.deb; do
+            [ -e "$deb" ] || { echo "::error::no .deb was produced"; exit 1; }
+            dpkg-deb -I "$deb"
+          done
+
+      - name: Verify build-time patches were applied
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Makefile runs tools/*.py through $(shell ... >/dev/null 2>&1 || true), so a failed
+          # patch is silent. Assert that the marker each patch injects is present in Tweak.xm.
+          for marker in \
+            FLEX4BetaAppInjectionPathFixMarker \
+            FLEX4BetaAutoFlexOptionAMarker \
+            FLEX4BetaImmediateDefaultsPatchMarker \
+            FLEXingFastVisualGlobalSearchPatchMarker \
+            FLEX4BetaForceOpenAppsPatchMarker \
+            FLEX4BetaForceOpenLogsPatchMarker ; do
+            if ! grep -q "$marker" Tweak.xm; then
+              echo "::error::Build-time patch marker missing from Tweak.xm: $marker"
+              exit 1
+            fi
+            echo "OK: $marker"
+          done
+
+      - name: Verify the artifact is a roothide package
+        id: verify
+        shell: bash
+        run: |
+          set -euxo pipefail
+          command -v dpkg-deb >/dev/null || { echo "::error::dpkg-deb is not available"; exit 1; }
+          deb=""
+          for f in packages/*.deb; do
+            [ -e "$f" ] || continue
+            deb="$f"
+            break
+          done
+          [ -n "$deb" ] || { echo "::error::no .deb found in packages/"; exit 1; }
+          echo "deb=$deb"
+          arch=$(dpkg-deb -f "$deb" Architecture)
+          pkg=$(dpkg-deb -f "$deb" Package)
+          ver=$(dpkg-deb -f "$deb" Version)
+          echo "Package=$pkg Version=$ver Architecture=$arch"
+          # roothide/theos vendor/mod/roothide/package/deb.mk forces THEOS_PACKAGE_ARCH to
+          # iphoneos-arm64e. If this is iphoneos-arm64, the scheme did not take effect and
+          # a rootless (or rootful) package was produced instead.
+          if [ "$arch" != "iphoneos-arm64e" ]; then
+            echo "::error::Expected iphoneos-arm64e (roothide), got '$arch'. THEOS_PACKAGE_SCHEME=roothide did not take effect."
+            exit 1
+          fi
+          dpkg-deb -c "$deb" > "$RUNNER_TEMP/deb-contents.txt"
+          echo "Contents (first 40 entries):"
+          head -40 "$RUNNER_TEMP/deb-contents.txt"
+          echo "libFLEX.dylib entries in package:"
+          grep -c "libFLEX.dylib" "$RUNNER_TEMP/deb-contents.txt" || true
+          {
+            echo "deb_path=$deb"
+            echo "deb_arch=$arch"
+            echo "deb_version=$ver"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload DEB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flexing-roothide-deb-${{ github.run_number }}
+          path: packages/*.deb
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish release
+        if: ${{ inputs.publish_release == true }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: roothide-${{ github.run_number }}
+          name: FLEX 4 roothide build #${{ github.run_number }}
+          generate_release_notes: true
+          files: packages/*.deb

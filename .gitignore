@@ -4,6 +4,7 @@
 _
 obj
 .theos
+theos/
 .DS_Store
 /FLEX.xcworkspace
 packages/
