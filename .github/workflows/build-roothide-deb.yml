@@ -45,8 +45,6 @@ jobs:
     name: Build FLEXing (roothide)
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     env:
-      # install-theos skips its only interactive prompt when CI is non-empty.
-      CI: 1
       THEOS: ${{ github.workspace }}/theos
       THEOS_PACKAGE_SCHEME: roothide
       ARCHS: arm64
@@ -82,7 +80,7 @@ jobs:
           echo "Reflex submodule (not built by the root Makefile):"
           git submodule status libreflex/Reflex || true
 
-      - name: Install roothide/theos
+      - name: Install roothide/theos (no apt)
         shell: bash
         env:
           # install-sdk queries api.github.com for the latest theos/sdks release;
@@ -90,26 +88,40 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euxo pipefail
+          # bin/install-theos hardcodes the "libxml2" apt package, which has no
+          # installation candidate on recent Ubuntu images, and exits 3 on that
+          # dependency step. Hosted runners already ship everything else Theos
+          # needs (clang/make, curl, git, perl, zip, rsync, xz, dpkg-deb,
+          # ncurses), so reproduce the installer's Linux steps without apt.
+          # --recursive is mandatory: vendor/include (roothide/headers) and
+          # vendor/lib (roothide/lib) are submodules needed by the roothide mod.
+          git clone --recursive https://github.com/roothide/theos.git "$THEOS"
+          echo "roothide/theos HEAD: $(git -C "$THEOS" rev-parse HEAD)"
+
           if [ "$RUNNER_OS" = "Linux" ]; then
-            # Hosted Ubuntu runners already ship build-essential, curl, git,
-            # perl, zip, rsync, dpkg, libxml2, libtinfo6 and xz-utils. The Theos
-            # installer installs its own dependencies too, so an unreachable apt
-            # mirror must NOT abort the build here (set -e would otherwise kill
-            # the job before Theos is even cloned).
-            sudo apt-get update -qq \
-              || echo "::warning::apt-get update failed; continuing with preinstalled packages"
-            sudo apt-get install -y -qq fakeroot dpkg xz-utils \
-              || echo "::warning::apt-get install failed; continuing with preinstalled packages"
+            arch="$(uname -m)"
+            case "$arch" in
+              x86_64|aarch64) ;;
+              *) echo "::error::No precompiled iOS toolchain for $arch"; exit 1 ;;
+            esac
+            mkdir -p "$THEOS/toolchain"
+            # Same asset the upstream installer downloads. It bundles clang,
+            # cctools and ldid, so no system ldid package is needed either.
+            curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-${arch}.tar.xz" \
+              | tar -xJf - -C "$THEOS/toolchain/"
+            test -x "$THEOS/toolchain/linux/iphone/bin/clang"
+            "$THEOS/toolchain/linux/iphone/bin/clang" --version
+            echo "ldid bundled with toolchain: $(find "$THEOS/toolchain" -type f -name ldid -print -quit)"
           else
+            # macOS builds with Xcode clang; only ldid is missing.
             brew install ldid xz dpkg \
-              || echo "::warning::brew install failed; continuing with preinstalled packages"
+              || echo "::warning::brew install failed; continuing with preinstalled tools"
           fi
-          # roothide packages MUST be built with the roothide fork of Theos.
-          bash -c "$(curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos)"
-          test -d "$THEOS"
+
+          # install-sdk only uses curl + tar; no package manager is involved.
+          "$THEOS/bin/install-sdk" latest
           test -d "$THEOS/sdks"
           ls -la "$THEOS/sdks"
-          echo "roothide/theos HEAD: $(git -C "$THEOS" rev-parse HEAD)"
 
       - name: Record build inputs
         shell: bash
