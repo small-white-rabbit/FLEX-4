@@ -28,9 +28,9 @@ on:
         default: 'pinned'
         type: string
       publish_release:
-        description: 'Also publish the .deb to a GitHub Release (manual runs only).'
+        description: 'Publish the .deb to a GitHub Release. Pushes always publish; this switch only affects manual runs, where it defaults to on.'
         required: false
-        default: false
+        default: true
         type: boolean
 
 concurrency:
@@ -230,6 +230,19 @@ jobs:
             echo "deb_version=$ver"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd packages
+          # sha256sum is Linux-only; macOS runners ship shasum instead.
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum ./*.deb > SHA256SUMS
+          else
+            shasum -a 256 ./*.deb > SHA256SUMS
+          fi
+          cat SHA256SUMS
+
       - name: Upload DEB artifact
         uses: actions/upload-artifact@v4
         with:
@@ -239,10 +252,40 @@ jobs:
           retention-days: 30
 
       - name: Publish release
-        if: ${{ inputs.publish_release == true }}
+        # inputs.* is empty for push events, so the previous `inputs.publish_release == true`
+        # test could never be true there and every push silently skipped the Release.
+        if: ${{ github.event_name == 'push' || inputs.publish_release == true }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: roothide-${{ github.run_number }}
-          name: FLEX 4 roothide build #${{ github.run_number }}
+          # The tag carries both the deb Version and the run number: the Version alone is
+          # static in ./control, so it cannot distinguish two builds of the same version,
+          # and a repeated tag would make asset uploads collide.
+          tag_name: roothide-v${{ steps.verify.outputs.deb_version }}-r${{ github.run_number }}
+          name: FLEX 4 Beta v${{ steps.verify.outputs.deb_version }} · roothide r${{ github.run_number }}
+          body: |
+            roothide build of FLEX 4 Beta, produced with `THEOS_PACKAGE_SCHEME=roothide`.
+
+            | Field | Value |
+            | --- | --- |
+            | Package | `com.github.devnoname120.flexing` |
+            | Version | `${{ steps.verify.outputs.deb_version }}` |
+            | Architecture | `${{ steps.verify.outputs.deb_arch }}` |
+            | FLEX core | `FLEXTool/FLEX` at `dac6130` |
+            | Commit | `${{ github.sha }}` |
+            | Build | run #${{ github.run_number }} |
+
+            Install on device:
+
+            ```
+            apt install ./com.github.devnoname120.flexing_..._iphoneos-arm64e.deb
+            ```
+
+            Then respring. Open Settings -> FLEX 4 Beta to pick the apps that should load FLEX; no app loads it until it is enabled there. Force Open Apps in the FLEX menu overrides that allowlist.
+
+            Verify the download against `SHA256SUMS` before installing.
+          make_latest: true
+          fail_on_unmatched_files: true
           generate_release_notes: true
-          files: packages/*.deb
+          files: |
+            packages/*.deb
+            packages/SHA256SUMS
