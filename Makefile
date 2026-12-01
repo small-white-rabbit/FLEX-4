@@ -82,8 +82,14 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 before-stage::
 	find . -name ".DS_Store" -delete
 
+# PreferenceLoader reads pane definitions from its own directory, so the entry
+# plist cannot live inside the bundle and has to be staged explicitly.
+after-stage::
+	mkdir -p "$(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences"
+	cp FLEXingPrefs/entry.plist "$(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences/FLEXingPrefs.plist"
+
 # For printing variables from the makefile
 print-%  : ; @echo $* = $($*)
 
-SUBPROJECTS += libflex
+SUBPROJECTS += libflex FLEXingPrefs
 include $(THEOS_MAKE_PATH)/aggregate.mk

@@ -213,6 +213,17 @@ jobs:
           head -40 "$RUNNER_TEMP/deb-contents.txt"
           echo "libFLEX.dylib entries in package:"
           grep -c "libFLEX.dylib" "$RUNNER_TEMP/deb-contents.txt" || true
+          # The Settings pane and its PreferenceLoader entry must ship in the same
+          # deb; without them the per-app allowlist cannot be edited on device.
+          for required in \
+            'Library/PreferenceBundles/FLEXingPrefs.bundle/' \
+            'Library/PreferenceLoader/Preferences/FLEXingPrefs.plist' ; do
+            if ! grep -q "$required" "$RUNNER_TEMP/deb-contents.txt"; then
+              echo "::error::deb is missing $required"
+              exit 1
+            fi
+            echo "OK: $required"
+          done
           {
             echo "deb_path=$deb"
             echo "deb_arch=$arch"

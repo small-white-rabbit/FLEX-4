@@ -66,7 +66,12 @@ inline BOOL flexAlreadyLoaded() {
 }
 
 inline BOOL isSpringBoardProcess() {
-    return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"];
+    // SpringBoard used to bypass the per-app allowlist so the status-bar entry
+    // point always worked. With the allowlist in place it obeys the same rule as
+    // every other process: FLEX loads only when SpringBoard is selected in
+    // Settings -> FLEX 4 Beta. The function name is kept because the build-time
+    // patch scripts anchor on the call sites in %ctor.
+    return NO;
 }
 
 inline void enableNetworkMonitoringIfPossible() {
