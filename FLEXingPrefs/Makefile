@@ -18,8 +18,8 @@ BUNDLE_NAME = FLEXingPrefs
 FLEXingPrefs_FILES = FLEXingPrefsController.m FLEXingAppEnumerator.m FLEXingPrefsConfig.m
 FLEXingPrefs_INSTALL_PATH = /Library/PreferenceBundles
 FLEXingPrefs_FRAMEWORKS = UIKit Foundation CoreFoundation
-# clang 19 enables diagnostics that clang 11 did not have; theos adds -Werror,
-# so keep new warnings non-fatal for this bundle (the tweak/libflex already use -w).
+# Theos adds -Werror. Keep warnings non-fatal here (the tweak/libflex already
+# use -w) so an SDK/toolchain change cannot break the Settings pane build.
 FLEXingPrefs_CFLAGS += -fobjc-arc -Wno-error -I../Shared
 
 # ROOT_PATH_NS expands to jbroot() on roothide. That symbol comes in through the
