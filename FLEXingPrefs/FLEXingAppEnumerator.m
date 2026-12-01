@@ -55,6 +55,45 @@
     }];
 }
 
+#pragma mark - Display name sanitization
+
+// Some Info.plist files ship an unresolved build/localization placeholder such
+// as "%app.name%" instead of a real name. LSApplicationWorkspace can return the
+// same raw template for localizedName. Left untouched, that literal sorts to
+// the very top of the list ( '%' < 'A' ) and looks like a real application.
+static BOOL FLEXingIsUsableDisplayName(NSString *name) {
+    if (![name isKindOfClass:NSString.class] || name.length == 0) {
+        return NO;
+    }
+    if ([name isEqualToString:@"(null)"] || [name isEqualToString:@"<null>"]) {
+        return NO;
+    }
+    // Pure placeholder token, e.g. "%app.name%" / "%APP_NAME%".
+    if ([name hasPrefix:@"%"] && [name hasSuffix:@"%"] && name.length <= 64) {
+        return NO;
+    }
+    // Placeholder token embedded anywhere in the string.
+    NSRegularExpression *token = [NSRegularExpression regularExpressionWithPattern:@"%[A-Za-z_][A-Za-z0-9_.]*%" options:0 error:nil];
+    if ([token numberOfMatchesInString:name options:0 range:NSMakeRange(0, name.length)] > 0) {
+        return NO;
+    }
+    return YES;
+}
+
+// Picks the first real display name from an ordered candidate list and always
+// returns a non-empty string so sorting and cell rendering never see nil.
+static NSString *FLEXingCleanDisplayName(NSArray<NSString *> *candidates, NSString *fallback) {
+    for (NSString *candidate in candidates) {
+        NSString *trimmed = [candidate isKindOfClass:NSString.class]
+            ? [candidate stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+            : nil;
+        if (FLEXingIsUsableDisplayName(trimmed)) {
+            return trimmed;
+        }
+    }
+    return fallback.length ? fallback : @"Unknown App";
+}
+
 #pragma mark - Search roots
 
 + (NSArray<NSDictionary<NSString *, id> *> *)searchRoots {
@@ -125,13 +164,12 @@
         return nil;
     }
 
-    NSString *displayName = info[@"CFBundleDisplayName"];
-    if (![displayName isKindOfClass:NSString.class] || displayName.length == 0) {
-        displayName = info[@"CFBundleName"];
-    }
-    if (![displayName isKindOfClass:NSString.class] || displayName.length == 0) {
-        displayName = path.lastPathComponent.stringByDeletingPathExtension;
-    }
+    NSString *fileName = path.lastPathComponent.stringByDeletingPathExtension;
+    NSString *displayName = FLEXingCleanDisplayName(@[
+        info[@"CFBundleDisplayName"] ?: @"",
+        info[@"CFBundleName"] ?: @"",
+        fileName ?: @""
+    ], bundleIdentifier);
 
     FLEXingAppInfo *application = [FLEXingAppInfo new];
     application.displayName = displayName;
@@ -189,11 +227,17 @@
                 continue;
             }
 
-            NSString *displayName = stringValue(@"localizedName");
+            NSString *localizedName = stringValue(@"localizedName");
+            NSString *itemName = stringValue(@"itemName");
             NSString *applicationType = stringValue(@"applicationType");
 
+            NSString *displayName = FLEXingCleanDisplayName(@[
+                localizedName ?: @"",
+                itemName ?: @""
+            ], bundleIdentifier);
+
             FLEXingAppInfo *application = [FLEXingAppInfo new];
-            application.displayName = displayName.length > 0 ? displayName : bundleIdentifier;
+            application.displayName = displayName;
             application.bundleIdentifier = bundleIdentifier;
             application.systemApplication = [applicationType isEqualToString:@"System"] || [bundleIdentifier hasPrefix:@"com.apple."];
             results[bundleIdentifier] = application;

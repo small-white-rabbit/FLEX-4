@@ -324,15 +324,17 @@ jobs:
             | Commit | `${{ github.sha }}` |
             | Build | run #${{ github.run_number }} |
 
-            Install on device:
+            设备端安装：
 
             ```
             apt install ./com.github.devnoname120.flexing_..._iphoneos-arm64e.deb
             ```
 
-            Then respring. Open Settings -> FLEX 4 Beta to pick the apps that should load FLEX; no app loads it until it is enabled there. Force Open Apps in the FLEX menu overrides that allowlist.
+            安装后 respring。打开「设置 → FLEX 4 Beta 设置」勾选需要加载 FLEX 的应用；未勾选的应用不会加载。勾选后请从后台上划彻底退出目标应用再重新打开，仅切回前台不会生效。重新打开时 FLEX 工具栏会自动显示，若未显示可三指长按屏幕约 0.5 秒呼出。FLEX 菜单内的「Force Open Apps」可覆盖该白名单。
 
-            Verify the download against `SHA256SUMS` before installing.
+            本版设置页已汉化，图标改为 29pt 圆角样式，并修复了搜索/勾选时偶发的卡死与失效问题。
+
+            安装前请用 `SHA256SUMS` 校验下载文件。
           make_latest: true
           fail_on_unmatched_files: true
           generate_release_notes: true

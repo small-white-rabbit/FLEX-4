@@ -11,6 +11,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *displayName;
 @property (nonatomic, copy) NSString *bundleIdentifier;
 @property (nonatomic, assign, getter=isSystemApplication) BOOL systemApplication;
+/// True for entries that only exist because they were hand-typed in "Add App"
+/// (or are already saved but no longer installed). These can be swipe-deleted.
+@property (nonatomic, assign) BOOL userAdded;
 @end
 
 /// Lists installed application bundles for the Settings pane.
