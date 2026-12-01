@@ -9,6 +9,9 @@
 // Provide the check locally. macOS/Xcode SDKs already supply it, so skip the
 // definition there to avoid shadowing libSystem.
 #if !TARGET_OS_OSX
+// Weak so a newer toolchain that links compiler-rt's own implementation wins
+// instead of producing a duplicate-symbol error.
+__attribute__((weak))
 int __isOSVersionAtLeast(int major, int minor, int patch) {
     NSOperatingSystemVersion version;
     version.majorVersion = major;

@@ -105,12 +105,25 @@ jobs:
               *) echo "::error::No precompiled iOS toolchain for $arch"; exit 1 ;;
             esac
             mkdir -p "$THEOS/toolchain"
-            # Same asset the upstream installer downloads. It bundles clang,
-            # cctools and ldid, so no system ldid package is needed either.
-            curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-${arch}.tar.xz" \
-              | tar -xJf - -C "$THEOS/toolchain/"
+            # releases/latest skips prereleases, so it resolves to v11.1.0-L3
+            # (clang 11). clang 11 can only emit the iOS 12-13 arm64e ABI, which
+            # iOS 14+ platform binaries refuse to load -- that is exactly the
+            # "have 'arm64', need 'arm64e'" Settings failure this build fixes.
+            # Pin the LLVM/Clang 19 release (marked prerelease) instead: it emits
+            # the versioned ptrauth arm64e ABI. The asset bundles clang, cctools
+            # and ldid, so no system ldid package is needed either.
+            tag="main-update_3-eabca92"
+            asset="iOSToolchain-${arch}.tar.xz"
+            # Release asset URLs are stable for a given tag, including
+            # prereleases, so no API call (and no rate limit) is needed here.
+            url="https://github.com/L1ghtmann/llvm-project/releases/download/${tag}/${asset}"
+            echo "Toolchain asset: $url"
+            curl -fsSL "$url" | tar -xJf - -C "$THEOS/toolchain/"
             test -x "$THEOS/toolchain/linux/iphone/bin/clang"
             "$THEOS/toolchain/linux/iphone/bin/clang" --version
+            "$THEOS/toolchain/linux/iphone/bin/clang" --version \
+              | grep -q "version 19" \
+              || { echo "::error::expected the clang 19 toolchain; arm64e would use the obsolete ABI"; exit 1; }
             echo "ldid bundled with toolchain: $(find "$THEOS/toolchain" -type f -name ldid -print -quit)"
           else
             # macOS builds with Xcode clang; only ldid is missing.
@@ -217,6 +230,9 @@ jobs:
           # deb; without them the per-app allowlist cannot be edited on device.
           for required in \
             'Library/PreferenceBundles/FLEXingPrefs.bundle/' \
+            'Library/PreferenceBundles/FLEXingPrefs.bundle/icon.png' \
+            'Library/PreferenceBundles/FLEXingPrefs.bundle/icon@2x.png' \
+            'Library/PreferenceBundles/FLEXingPrefs.bundle/icon@3x.png' \
             'Library/PreferenceLoader/Preferences/FLEXingPrefs.plist' ; do
             if ! grep -q "$required" "$RUNNER_TEMP/deb-contents.txt"; then
               echo "::error::deb is missing $required"
@@ -229,6 +245,23 @@ jobs:
             echo "deb_arch=$arch"
             echo "deb_version=$ver"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Verify settings bundle architecture and icon
+        shell: bash
+        run: |
+          set -euxo pipefail
+          root="$RUNNER_TEMP/deb-root"
+          rm -rf "$root"; mkdir -p "$root"
+          dpkg-deb -x packages/*.deb "$root"
+          bundle="$root/Library/PreferenceBundles/FLEXingPrefs.bundle"
+          test -f "$bundle/FLEXingPrefs" \
+            || { echo "::error::FLEXingPrefs bundle binary is missing"; exit 1; }
+          for icon in icon.png icon@2x.png icon@3x.png; do
+            test -f "$bundle/$icon" \
+              || { echo "::error::settings icon missing from deb: $icon"; exit 1; }
+            echo "OK: icon $icon"
+          done
+          python3 .github/scripts/check_bundle_arch.py "$bundle/FLEXingPrefs"
 
       - name: Generate checksums
         shell: bash
