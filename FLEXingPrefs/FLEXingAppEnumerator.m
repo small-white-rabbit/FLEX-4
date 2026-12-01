@@ -24,23 +24,30 @@
     NSMutableDictionary<NSString *, FLEXingAppInfo *> *byIdentifier = [NSMutableDictionary dictionary];
     NSFileManager *fileManager = NSFileManager.defaultManager;
 
-    for (NSDictionary<NSString *, id> *root in [self searchRoots]) {
-        NSString *path = root[@"path"];
-        NSNumber *depth = root[@"depth"];
-        if (![path isKindOfClass:NSString.class] || path.length == 0) {
-            continue;
-        }
-        if (![depth isKindOfClass:NSNumber.class]) {
-            continue;
+    // Everything below touches jailbreak paths and private API. An uncaught
+    // exception here propagates into the Settings run loop and kills the whole
+    // Settings app, so partial results are always preferable to a crash.
+    @try {
+        for (NSDictionary<NSString *, id> *root in [self searchRoots]) {
+            NSString *path = root[@"path"];
+            NSNumber *depth = root[@"depth"];
+            if (![path isKindOfClass:NSString.class] || path.length == 0) {
+                continue;
+            }
+            if (![depth isKindOfClass:NSNumber.class]) {
+                continue;
+            }
+
+            [self scanDirectory:path
+                 remainingDepth:depth.integerValue
+                        results:byIdentifier
+                    fileManager:fileManager];
         }
 
-        [self scanDirectory:path
-             remainingDepth:depth.integerValue
-                    results:byIdentifier
-                fileManager:fileManager];
+        [self mergeWorkspaceApplicationsInto:byIdentifier];
+    } @catch (NSException *exception) {
+        NSLog(@"[FLEXingPrefs] application enumeration aborted: %@", exception.reason);
     }
-
-    [self mergeWorkspaceApplicationsInto:byIdentifier];
 
     NSArray<FLEXingAppInfo *> *applications = byIdentifier.allValues;
     return [applications sortedArrayUsingComparator:^NSComparisonResult(FLEXingAppInfo *first, FLEXingAppInfo *second) {
@@ -142,51 +149,57 @@
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
 
 + (void)mergeWorkspaceApplicationsInto:(NSMutableDictionary<NSString *, FLEXingAppInfo *> *)results {
-    // Resolved at runtime so this bundle carries no link-time dependency on the
-    // private MobileCoreServices class.
-    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
-    if (!workspaceClass) {
-        return;
-    }
-
-    id workspace = [workspaceClass performSelector:@selector(defaultWorkspace)];
-    if (!workspace) {
-        return;
-    }
-
-    SEL listSelector = NSSelectorFromString(@"allInstalledApplications");
-    if (![workspace respondsToSelector:listSelector]) {
-        return;
-    }
-
-    NSArray *proxies = [workspace performSelector:listSelector];
-    if (![proxies isKindOfClass:NSArray.class]) {
-        return;
-    }
-
-    for (id proxy in proxies) {
-        NSString *(^stringValue)(NSString *) = ^NSString *(NSString *key) {
-            SEL selector = NSSelectorFromString(key);
-            if (![proxy respondsToSelector:selector]) {
-                return nil;
-            }
-            id value = [proxy performSelector:selector];
-            return [value isKindOfClass:NSString.class] ? value : nil;
-        };
-
-        NSString *bundleIdentifier = stringValue(@"applicationIdentifier");
-        if (bundleIdentifier.length == 0 || results[bundleIdentifier] != nil) {
-            continue;
+    // LSApplicationWorkspace needs entitlements the Settings process may not
+    // grant to a preference bundle. Any exception must stay contained here.
+    @try {
+        // Resolved at runtime so this bundle carries no link-time dependency on
+        // the private MobileCoreServices class.
+        Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+        if (!workspaceClass) {
+            return;
         }
 
-        NSString *displayName = stringValue(@"localizedName");
-        NSString *applicationType = stringValue(@"applicationType");
+        id workspace = [workspaceClass performSelector:@selector(defaultWorkspace)];
+        if (!workspace) {
+            return;
+        }
 
-        FLEXingAppInfo *application = [FLEXingAppInfo new];
-        application.displayName = displayName.length > 0 ? displayName : bundleIdentifier;
-        application.bundleIdentifier = bundleIdentifier;
-        application.systemApplication = [applicationType isEqualToString:@"System"] || [bundleIdentifier hasPrefix:@"com.apple."];
-        results[bundleIdentifier] = application;
+        SEL listSelector = NSSelectorFromString(@"allInstalledApplications");
+        if (![workspace respondsToSelector:listSelector]) {
+            return;
+        }
+
+        NSArray *proxies = [workspace performSelector:listSelector];
+        if (![proxies isKindOfClass:NSArray.class]) {
+            return;
+        }
+
+        for (id proxy in proxies) {
+            NSString *(^stringValue)(NSString *) = ^NSString *(NSString *key) {
+                SEL selector = NSSelectorFromString(key);
+                if (![proxy respondsToSelector:selector]) {
+                    return nil;
+                }
+                id value = [proxy performSelector:selector];
+                return [value isKindOfClass:NSString.class] ? value : nil;
+            };
+
+            NSString *bundleIdentifier = stringValue(@"applicationIdentifier");
+            if (bundleIdentifier.length == 0 || results[bundleIdentifier] != nil) {
+                continue;
+            }
+
+            NSString *displayName = stringValue(@"localizedName");
+            NSString *applicationType = stringValue(@"applicationType");
+
+            FLEXingAppInfo *application = [FLEXingAppInfo new];
+            application.displayName = displayName.length > 0 ? displayName : bundleIdentifier;
+            application.bundleIdentifier = bundleIdentifier;
+            application.systemApplication = [applicationType isEqualToString:@"System"] || [bundleIdentifier hasPrefix:@"com.apple."];
+            results[bundleIdentifier] = application;
+        }
+    } @catch (NSException *exception) {
+        NSLog(@"[FLEXingPrefs] LSApplicationWorkspace fallback skipped: %@", exception.reason);
     }
 }
 

@@ -71,12 +71,21 @@ static NSString * const FLEXingShowSystemAppsKey = @"FLEXingPrefsShowSystemApps"
     self.navigationItem.hidesSearchBarWhenScrolling = NO;
     self.definesPresentationContext = YES;
 
+    // Render the empty pane immediately. The filesystem scan runs in the
+    // background and fills the table in on the main thread when it finishes;
+    // doing it synchronously here can trip the Settings watchdog.
+    self.allApplications = @[];
+    [self applyFilter];
     [self reloadApplications];
 }
 
 #pragma mark - Data
 
-- (void)reloadApplications {
+// Pure data collection, safe to run off the main thread. The filesystem scan
+// reads hundreds of Info.plist files and the private LSApplicationWorkspace
+// fallback can be slow; blocking the Settings main thread on it can trip the
+// watchdog and kill the whole app.
++ (NSArray<FLEXingAppInfo *> *)collectApplications {
     NSMutableArray<FLEXingAppInfo *> *applications = [NSMutableArray arrayWithArray:[FLEXingAppEnumerator installedApplications] ?: @[]];
 
     // Bundle identifiers that already own a saved entry stay listed even when the
@@ -105,8 +114,22 @@ static NSString * const FLEXingShowSystemAppsKey = @"FLEXingPrefsShowSystemApps"
         }
     }
 
-    self.allApplications = applications;
-    [self applyFilter];
+    return applications;
+}
+
+- (void)reloadApplications {
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSArray<FLEXingAppInfo *> *applications = [FLEXingPrefsController collectApplications];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) {
+                return;
+            }
+            strongSelf.allApplications = applications;
+            [strongSelf applyFilter];
+        });
+    });
 }
 
 - (void)applyFilter {

@@ -6,6 +6,12 @@ rejects a bundle that only has an arm64 slice with:
 
     mach-o file, but is an incompatible architecture (have 'arm64', need 'arm64e')
 
+On iOS 14+ the Settings process uses the *versioned* ptrauth arm64e ABI. An
+arm64e slice built by clang 11 uses the old ABI (no CPU_SUBTYPE_PTRAUTH_ABI).
+dlopen_preflight accepts it, but loading it into a versioned-ABI process can
+abort the whole Settings app. Pass --require-versioned-abi to make that a hard
+build failure instead of a warning.
+
 This script reads the Mach-O headers directly so it works on Linux runners
 without relying on lipo/otool being installed.
 """
@@ -55,7 +61,7 @@ def read_slices(data):
     return result
 
 
-def main(path):
+def main(path, require_versioned_abi):
     with open(path, "rb") as handle:
         data = handle.read()
 
@@ -70,14 +76,24 @@ def main(path):
         sys.exit("::error::%s has no arm64e slice; Settings (arm64e) will refuse "
                  "to load it" % path)
 
-    if arm64e[0][2]:
-        print("OK: arm64e slice uses the versioned ptrauth ABI (iOS 14+)")
-    else:
+    if not any(item[2] for item in arm64e):
+        if require_versioned_abi:
+            sys.exit("::error::%s has an arm64e slice but it uses the OLD ptrauth "
+                     "ABI (CPU_SUBTYPE_PTRAUTH_ABI missing). iOS 14+ Settings is a "
+                     "versioned-ABI arm64e process; dlopen of this slice can abort "
+                     "the whole Settings app. Build with Xcode clang / clang 12+ "
+                     "(macOS runner) instead of Linux clang 11." % path)
         print("::warning::arm64e slice lacks CPU_SUBTYPE_PTRAUTH_ABI; "
               "verify on a real device")
+        return
+
+    print("OK: arm64e slice uses the versioned ptrauth ABI (iOS 14+)")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: check_bundle_arch.py <Mach-O binary>")
-    main(sys.argv[1])
+    args = sys.argv[1:]
+    require_versioned_abi = "--require-versioned-abi" in args
+    paths = [arg for arg in args if not arg.startswith("--")]
+    if len(paths) != 1:
+        sys.exit("usage: check_bundle_arch.py [--require-versioned-abi] <Mach-O binary>")
+    main(paths[0], require_versioned_abi)

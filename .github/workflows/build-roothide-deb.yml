@@ -15,13 +15,13 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Runner OS. ubuntu-latest is the default; macos-latest is the fallback if the Linux toolchain or SDK fails.'
+        description: 'Runner OS. macOS is required: Xcode clang produces the versioned ptrauth arm64e ABI that iOS 14+ Settings needs. Ubuntu (clang 11) only produces the old ABI and will FAIL the ABI check.'
         required: false
-        default: 'ubuntu-latest'
+        default: 'macos-latest'
         type: choice
         options:
-          - ubuntu-latest
           - macos-latest
+          - ubuntu-latest
       flex_ref:
         description: 'FLEX submodule revision: "pinned" = the gitlink recorded by this repo (safest), "master" = upstream FLEXTool/FLEX HEAD, or a commit SHA.'
         required: false
@@ -42,8 +42,14 @@ permissions:
 
 jobs:
   build:
+    # The Settings app is an arm64e platform binary using the versioned ptrauth
+    # ABI on iOS 14+. A PreferenceLoader bundle with an OLD-ABI arm64e slice
+    # passes dlopen_preflight but aborts the whole Settings app when dyld loads
+    # it. Linux clang 11 (the only stable L1ghtmann toolchain) emits the old
+    # ABI; Xcode clang (clang 12+) on macOS emits the versioned ABI. The strict
+    # ABI assertion below rejects any old-ABI build, so macOS is the default.
     name: Build FLEXing (roothide)
-    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     env:
       THEOS: ${{ github.workspace }}/theos
       THEOS_PACKAGE_SCHEME: roothide
@@ -109,18 +115,21 @@ jobs:
             # cctools and ldid, so no system ldid package is needed either.
             # NOTE: L1ghtmann's clang 19 prerelease was tried here but its libc++
             # headers lack __config_site, so Theos' -fmodules builds fail with
-            # hundreds of "could not build module" errors. Stay on v11.1.0-L3;
-            # a macOS runner (Xcode clang) is available via the `runner` input
-            # if the arm64e slice needs the versioned ptrauth ABI.
+            # hundreds of "could not build module" errors. Stay on v11.1.0-L3.
+            # clang 11 emits the OLD arm64e ABI, so a Linux build is a
+            # diagnostic-only path: the strict ABI check below will reject it.
             curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-${arch}.tar.xz" \
               | tar -xJf - -C "$THEOS/toolchain/"
             test -x "$THEOS/toolchain/linux/iphone/bin/clang"
             "$THEOS/toolchain/linux/iphone/bin/clang" --version
             echo "ldid bundled with toolchain: $(find "$THEOS/toolchain" -type f -name ldid -print -quit)"
           else
-            # macOS builds with Xcode clang; only ldid is missing.
+            # macOS builds with Xcode clang (clang 12+), which is REQUIRED to
+            # produce the versioned ptrauth arm64e ABI for the Settings bundle.
+            # Only ldid is missing from the stock image.
             brew install ldid xz dpkg \
               || echo "::warning::brew install failed; continuing with preinstalled tools"
+            clang --version || true
           fi
 
           # install-sdk only uses curl + tar; no package manager is involved.
@@ -132,6 +141,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
+          echo "Runner OS: $RUNNER_OS"
           echo "FLEX  : $(git -C libflex/FLEX rev-parse HEAD)"
           echo "Reflex: $(git -C libreflex/Reflex rev-parse HEAD 2>/dev/null || echo 'not checked out')"
           echo "Theos : $(git -C "$THEOS" rev-parse HEAD)"
@@ -144,7 +154,10 @@ jobs:
           set -euxo pipefail
           # Both Makefiles default the scheme to rootless via ?=, so this command-line
           # assignment selects roothide and is inherited by sub-makes via MAKEFLAGS.
-          # ARCHS=arm64 matches the arm64 slice declared in ./control and avoids the arm64e ABI.
+          # ARCHS=arm64 keeps the injected dylib arm64; FLEXingPrefs/Makefile uses
+          # `override ARCHS := arm64 arm64e` so the Settings bundle also gets an
+          # arm64e slice. On macOS that slice is built by Xcode clang with the
+          # versioned ptrauth ABI, which iOS 14+ Settings requires.
           make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64
           ls -la packages
           for deb in packages/*.deb; do
@@ -222,6 +235,7 @@ jobs:
           # deb; without them the per-app allowlist cannot be edited on device.
           for required in \
             'Library/PreferenceBundles/FLEXingPrefs.bundle/' \
+            'Library/PreferenceBundles/FLEXingPrefs.bundle/Info.plist' \
             'Library/PreferenceBundles/FLEXingPrefs.bundle/icon.png' \
             'Library/PreferenceBundles/FLEXingPrefs.bundle/icon@2x.png' \
             'Library/PreferenceBundles/FLEXingPrefs.bundle/icon@3x.png' \
@@ -238,7 +252,7 @@ jobs:
             echo "deb_version=$ver"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Verify settings bundle architecture and icon
+      - name: Verify settings bundle ABI and resources
         shell: bash
         run: |
           set -euxo pipefail
@@ -248,12 +262,14 @@ jobs:
           bundle="$root/Library/PreferenceBundles/FLEXingPrefs.bundle"
           test -f "$bundle/FLEXingPrefs" \
             || { echo "::error::FLEXingPrefs bundle binary is missing"; exit 1; }
-          for icon in icon.png icon@2x.png icon@3x.png; do
-            test -f "$bundle/$icon" \
-              || { echo "::error::settings icon missing from deb: $icon"; exit 1; }
-            echo "OK: icon $icon"
-          done
-          python3 .github/scripts/check_bundle_arch.py "$bundle/FLEXingPrefs"
+          # Hard failure on the OLD arm64e ABI: with clang 11 the slice is
+          # accepted by dlopen_preflight but aborts the whole Settings app when
+          # dyld loads it into the versioned-ABI arm64e process on iOS 14+.
+          python3 .github/scripts/check_bundle_arch.py --require-versioned-abi "$bundle/FLEXingPrefs"
+          # iOS Settings icons are 29pt (29/58/87 px). 60/120/180 are home-screen
+          # app icon sizes and render the Settings row roughly twice as large.
+          # Also assert Info.plist resolves CFBundleExecutable / NSPrincipalClass.
+          python3 .github/scripts/check_settings_resources.py "$bundle"
 
       - name: Generate checksums
         shell: bash
@@ -295,6 +311,7 @@ jobs:
             | Package | `com.github.devnoname120.flexing` |
             | Version | `${{ steps.verify.outputs.deb_version }}` |
             | Architecture | `${{ steps.verify.outputs.deb_arch }}` |
+            | Runner | macOS / Xcode clang (versioned ptrauth arm64e) |
             | FLEX core | `FLEXTool/FLEX` at `dac6130` |
             | Commit | `${{ github.sha }}` |
             | Build | run #${{ github.run_number }} |
