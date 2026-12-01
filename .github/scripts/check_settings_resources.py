@@ -12,7 +12,9 @@ opaque PNG shows hard 90-degree corners. We decode the IDAT ourselves and
 assert the four corner pixels are transparent and the centre is opaque.
 
 It also checks Info.plist, which NSBundle/PSBundleController needs to resolve
-CFBundleExecutable and NSPrincipalClass.
+CFBundleExecutable and NSPrincipalClass, and (when given as a second argument)
+the PreferenceLoader entry plist, whose label must be exactly "FLEX 4 Beta" —
+the trailing word "设置" is not part of the Settings row name.
 """
 
 import os
@@ -34,11 +36,14 @@ EXPECTED_ICONS = [
 ]
 
 REQUIRED_INFO_PLIST = {
+    "CFBundleDisplayName": "FLEX 4 Beta",
     "CFBundleExecutable": "FLEXingPrefs",
     "CFBundleIdentifier": "com.github.devnoname120.flexing.prefs",
     "CFBundlePackageType": "BNDL",
     "NSPrincipalClass": "FLEXingPrefsController",
 }
+
+EXPECTED_ENTRY_LABEL = "FLEX 4 Beta"
 
 
 def png_properties(path):
@@ -199,14 +204,34 @@ def check_info_plist(bundle_dir):
         print("OK: Info.plist %s = %s" % (key, expected))
 
 
-def main(bundle_dir):
+def check_entry_plist(path):
+    """The Settings root list shows entry.label; it must not say "FLEX 4 Beta 设置"."""
+    if not os.path.isfile(path):
+        sys.exit("::error::PreferenceLoader entry plist is missing: %s" % path)
+    with open(path, "rb") as handle:
+        entry = plistlib.load(handle)
+    specifier = entry.get("entry") if isinstance(entry, dict) else None
+    if not isinstance(specifier, dict):
+        sys.exit("::error::%s has no 'entry' dictionary" % path)
+    label = specifier.get("label")
+    if not isinstance(label, str) or "设置" in label:
+        sys.exit("::error::entry.plist label %r must not contain 「设置」" % (label,))
+    if label != EXPECTED_ENTRY_LABEL:
+        sys.exit("::error::entry.plist label is %r, expected %r"
+                 % (label, EXPECTED_ENTRY_LABEL))
+    print("OK: entry.plist label = %s (no 「设置」 suffix)" % label)
+
+
+def main(bundle_dir, entry_plist=None):
     if not os.path.isdir(bundle_dir):
         sys.exit("::error::bundle directory does not exist: %s" % bundle_dir)
     check_icons(bundle_dir)
     check_info_plist(bundle_dir)
+    if entry_plist:
+        check_entry_plist(entry_plist)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: check_settings_resources.py <FLEXingPrefs.bundle dir>")
-    main(sys.argv[1])
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: check_settings_resources.py <FLEXingPrefs.bundle dir> [entry.plist]")
+    main(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None)

@@ -37,6 +37,9 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
 
 @property (nonatomic, copy) NSString *query;
 @property (nonatomic, assign) BOOL showSystemApps;
+// "已启用应用" row toggles this filter: the pane then lists only enabled apps
+// so they can be switched off without hunting through the full app list.
+@property (nonatomic, assign) BOOL enabledOnlyMode;
 @property (nonatomic, copy) NSArray<FLEXingAppInfo *> *allApplications;
 @property (nonatomic, copy) NSArray<FLEXingAppInfo *> *visibleApplications;
 
@@ -48,6 +51,9 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
 @property (nonatomic, copy) NSDictionary *preferencesSnapshot;
 @property (nonatomic, strong) dispatch_queue_t preferencesQueue;
 @property (nonatomic, assign) NSUInteger scanGeneration;
+// Debounces deferred re-sorts: rapid toggles must not queue several reloadData
+// calls that tear down an in-flight UISwitch animation.
+@property (nonatomic, assign) NSUInteger reorderGeneration;
 @property (nonatomic, assign) BOOL hasShownRestartNotice;
 
 @end
@@ -86,7 +92,7 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
 - (void)viewDidLoad {
     [super viewDidLoad];
 
-    self.title = @"FLEX 4 Beta 设置";
+    self.title = @"FLEX 4 Beta";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
 
     self.showSystemApps = [NSUserDefaults.standardUserDefaults boolForKey:FLEXingShowSystemAppsKey];
@@ -378,6 +384,13 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
             continue;
         }
 
+        // "已启用应用" drill-down view: only enabled apps remain, so a switch
+        // can be turned off without hunting through the full list. Search is
+        // still applied on top of this view.
+        if (self.enabledOnlyMode && !enabled) {
+            continue;
+        }
+
         if (needle.length > 0) {
             NSString *haystack = [NSString stringWithFormat:@"%@ %@", application.displayName ?: @"", application.bundleIdentifier ?: @""].lowercaseString;
             if (![haystack containsString:needle]) {
@@ -388,7 +401,43 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
         [filtered addObject:application];
     }
 
-    self.visibleApplications = filtered;
+    // Precompute the ranking once per pass. A comparator runs O(n log n) times,
+    // so resolving the snapshot inside each comparison would repeat dictionary
+    // work hundreds of times. Everything here is the in-memory snapshot: no
+    // filesystem access, which is what froze the Settings app in older builds.
+    NSMutableDictionary<NSString *, NSNumber *> *enabledByIdentifier = [NSMutableDictionary dictionaryWithCapacity:filtered.count];
+    NSMutableDictionary<NSString *, NSNumber *> *updatedByIdentifier = [NSMutableDictionary dictionaryWithCapacity:filtered.count];
+    for (FLEXingAppInfo *application in filtered) {
+        NSString *identifier = application.bundleIdentifier ?: @"";
+        NSDictionary *settings = [self settingsForBundle:identifier];
+        NSNumber *enabled = settings[FLEXingEnabledKey];
+        NSNumber *updated = settings[FLEXingUpdatedKey];
+        enabledByIdentifier[identifier] = @([enabled respondsToSelector:@selector(boolValue)] ? enabled.boolValue : NO);
+        updatedByIdentifier[identifier] = @([updated respondsToSelector:@selector(doubleValue)] ? updated.doubleValue : 0.0);
+    }
+
+    // Order: enabled first, then most recently touched (the tweak and the pane
+    // both stamp "Updated" on every change), then name. So the apps a user just
+    // enabled or disabled stay at the top of their group.
+    NSArray<FLEXingAppInfo *> *sorted = [filtered sortedArrayUsingComparator:^NSComparisonResult(FLEXingAppInfo *left, FLEXingAppInfo *right) {
+        NSString *leftIdentifier = left.bundleIdentifier ?: @"";
+        NSString *rightIdentifier = right.bundleIdentifier ?: @"";
+        BOOL leftEnabled = [enabledByIdentifier[leftIdentifier] boolValue];
+        BOOL rightEnabled = [enabledByIdentifier[rightIdentifier] boolValue];
+        if (leftEnabled != rightEnabled) {
+            return leftEnabled ? NSOrderedAscending : NSOrderedDescending;
+        }
+
+        double leftUpdated = [updatedByIdentifier[leftIdentifier] doubleValue];
+        double rightUpdated = [updatedByIdentifier[rightIdentifier] doubleValue];
+        if (leftUpdated != rightUpdated) {
+            return leftUpdated > rightUpdated ? NSOrderedAscending : NSOrderedDescending;
+        }
+
+        return [(left.displayName ?: leftIdentifier) caseInsensitiveCompare:(right.displayName ?: rightIdentifier)];
+    }];
+
+    self.visibleApplications = sorted;
     [self.tableView reloadData];
 }
 
@@ -399,6 +448,31 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
     }
     self.query = next;
     [self applyFilter];
+}
+
+/// Refresh only the "已启用应用" summary row so the counter changes instantly
+/// without tearing down the switch the user just tapped.
+- (void)refreshSummaryRow {
+    if (self.tableView.numberOfSections < 1 || [self.tableView numberOfRowsInSection:0] < 1) {
+        return;
+    }
+    NSIndexPath *summary = [NSIndexPath indexPathForRow:0 inSection:0];
+    [self.tableView reloadRowsAtIndexPaths:@[summary] withRowAnimation:UITableViewRowAnimationNone];
+}
+
+/// Re-sort after the switch animation has finished. A generation counter keeps
+/// a burst of rapid toggles from queuing several reloadData calls, which used to
+/// make rows jump around while a switch was still animating.
+- (void)scheduleReorder {
+    NSUInteger generation = ++self.reorderGeneration;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || generation != strongSelf.reorderGeneration) {
+            return;
+        }
+        [strongSelf applyFilter];
+    });
 }
 
 #pragma mark - Actions
@@ -417,19 +491,11 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
 
     [self setEnabled:sender.isOn forBundleIdentifier:bundleIdentifier];
 
-    // Refresh only the counter row so the switch animation is not torn down by
-    // a full reloadData.
-    NSIndexPath *counter = [NSIndexPath indexPathForRow:0 inSection:0];
-    [self.tableView reloadRowsAtIndexPaths:@[counter] withRowAnimation:UITableViewRowAnimationNone];
-
-    // A disabled system app may need to disappear once "Show System Apps" is
-    // off; defer that reordering until the switch animation has finished.
-    if (!sender.isOn && !self.showSystemApps) {
-        __weak typeof(self) weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [weakSelf applyFilter];
-        });
-    }
+    // Update the counter at once, then re-sort after the switch animation: the
+    // enabled group moves to the top, and a disabled system app disappears when
+    // "Show System Apps" is off.
+    [self refreshSummaryRow];
+    [self scheduleReorder];
 }
 
 - (void)promptForBundleIdentifier {
@@ -570,17 +636,29 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"FLEX 4 Beta" : @"选择应用";
+    if (section == 0) {
+        return @"FLEX 4 Beta";
+    }
+    return self.enabledOnlyMode ? @"已启用应用" : @"选择应用";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
         return @"仅在你勾选的应用中加载 FLEX。勾选后请从后台上划彻底退出目标应用并重新打开，仅切回前台不会生效。";
     }
+    if (self.enabledOnlyMode) {
+        if (self.visibleApplications.count == 0) {
+            if (self.query.length > 0) {
+                return @"搜索词没有匹配到任何已启用的应用。清空搜索词，或点顶部「返回全部应用」。";
+            }
+            return @"当前没有已启用的应用。点顶部「返回全部应用」去勾选。";
+        }
+        return @"这里只列出已启用的应用，直接关闭开关即可取消。列表按「已启用 → 最近操作」排序，刚改过的排在最前。";
+    }
     if (self.visibleApplications.count == 0) {
         return @"没有匹配的应用。可点“添加应用”直接输入 Bundle ID。";
     }
-    return @"开启后，目标应用启动时会自动显示 FLEX 工具栏；若未显示，可三指长按屏幕约 0.5 秒呼出。左滑可删除手动添加的条目。";
+    return @"已启用与最近操作的应用自动排在最前。开启后，目标应用启动时会自动显示 FLEX 工具栏；若未显示，可三指长按屏幕约 0.5 秒呼出。左滑可删除手动添加的条目。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -627,9 +705,18 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
 
     if (row == 0) {
         NSUInteger enabled = [self enabledApplicationCount];
-        cell.textLabel.text = @"已启用应用";
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"共 %lu 个应用 · 已启用 %lu 个",
-                                     (unsigned long)self.allApplications.count, (unsigned long)enabled];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.textLabel.textColor = UIColor.labelColor;
+        if (self.enabledOnlyMode) {
+            cell.textLabel.text = @"返回全部应用";
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"仅显示已启用的 %lu 个应用 · 关闭开关即可取消",
+                                         (unsigned long)enabled];
+        } else {
+            cell.textLabel.text = @"已启用应用";
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"共 %lu 个应用 · 已启用 %lu 个 · 点开可快速取消",
+                                         (unsigned long)self.allApplications.count, (unsigned long)enabled];
+        }
         return cell;
     }
 
@@ -666,7 +753,11 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
 
     if (indexPath.section == 0) {
-        if (indexPath.row == 2) {
+        if (indexPath.row == 0) {
+            // "已启用应用" drill-down, and its "返回全部应用" way back.
+            self.enabledOnlyMode = !self.enabledOnlyMode;
+            [self applyFilter];
+        } else if (indexPath.row == 2) {
             [self promptForBundleIdentifier];
         } else if (indexPath.row == 3) {
             [self confirmDisableAll];
@@ -674,10 +765,24 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
         return;
     }
 
+    if (indexPath.row >= (NSInteger)self.visibleApplications.count) {
+        return;
+    }
     FLEXingAppInfo *application = self.visibleApplications[(NSUInteger)indexPath.row];
     BOOL nextEnabled = ![self isBundleEnabled:application.bundleIdentifier];
     [self setEnabled:nextEnabled forBundleIdentifier:application.bundleIdentifier];
-    [self applyFilter];
+
+    // Tapping the row (outside the accessory switch) must animate the switch
+    // too, otherwise the visible control lags behind the snapshot for the
+    // 0.35 s before the deferred re-sort rebuilds the cell.
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+    FLEXingAppSwitch *toggle = (FLEXingAppSwitch *)cell.accessoryView;
+    if ([toggle isKindOfClass:FLEXingAppSwitch.class]) {
+        [toggle setOn:nextEnabled animated:YES];
+    }
+
+    [self refreshSummaryRow];
+    [self scheduleReorder];
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
