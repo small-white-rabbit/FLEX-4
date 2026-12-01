@@ -15,11 +15,13 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Runner OS. macOS is required: Xcode clang produces the versioned ptrauth arm64e ABI that iOS 14+ Settings needs. Ubuntu (clang 11) only produces the old ABI and will FAIL the ABI check.'
+        description: 'Runner OS. Intel macOS is required and reliable: Xcode clang produces the versioned ptrauth arm64e ABI that iOS 14+ Settings needs. macos-latest is an arm64 runner with known capacity cancellations. Ubuntu (clang 11) only produces the old ABI and will FAIL the ABI check.'
         required: false
-        default: 'macos-latest'
+        default: 'macos-15-intel'
         type: choice
         options:
+          - macos-15-intel
+          - macos-26-intel
           - macos-latest
           - ubuntu-latest
       flex_ref:
@@ -48,8 +50,14 @@ jobs:
     # it. Linux clang 11 (the only stable L1ghtmann toolchain) emits the old
     # ABI; Xcode clang (clang 12+) on macOS emits the versioned ABI. The strict
     # ABI assertion below rejects any old-ABI build, so macOS is the default.
+    #
+    # `macos-latest` is an arm64 runner. Run #13 was cancelled after 15 minutes
+    # without executing a single step: "The job was not acquired by Runner of
+    # type hosted even after multiple attempts" / "jobs targeting macOS arm64
+    # runners may experience longer queue times". Use the Intel macOS label:
+    # separate capacity pool, same Xcode clang, same versioned ptrauth arm64e.
     name: Build FLEXing (roothide)
-    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     env:
       THEOS: ${{ github.workspace }}/theos
       THEOS_PACKAGE_SCHEME: roothide
