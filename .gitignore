@@ -8,3 +8,5 @@ theos/
 .DS_Store
 /FLEX.xcworkspace
 packages/
+__pycache__/
+*.pyc
