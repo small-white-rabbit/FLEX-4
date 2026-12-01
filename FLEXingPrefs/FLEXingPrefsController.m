@@ -27,10 +27,10 @@ static NSString * const FLEXingShowSystemAppsKey = @"FLEXingPrefsShowSystemApps"
 #pragma mark - PreferenceLoader entry points
 
 - (instancetype)init {
-    return (instancetype)[self initForContentSize:CGSizeZero];
+    return [self initForContentSize:CGSizeZero];
 }
 
-- (id)initForContentSize:(CGSize)size {
+- (instancetype)initForContentSize:(CGSize)size {
     self = [super initWithNibName:nil bundle:nil];
     if (self) {
         _query = @"";

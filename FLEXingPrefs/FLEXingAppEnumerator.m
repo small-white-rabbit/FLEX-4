@@ -135,6 +135,12 @@
 
 #pragma mark - LSApplicationWorkspace fallback
 
+// These selectors are resolved at runtime. ARC cannot prove ownership of their
+// return values and the project builds with -Werror, so silence that one
+// diagnostic around this method.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+
 + (void)mergeWorkspaceApplicationsInto:(NSMutableDictionary<NSString *, FLEXingAppInfo *> *)results {
     // Resolved at runtime so this bundle carries no link-time dependency on the
     // private MobileCoreServices class.
@@ -183,5 +189,7 @@
         results[bundleIdentifier] = application;
     }
 }
+
+#pragma clang diagnostic pop
 
 @end
