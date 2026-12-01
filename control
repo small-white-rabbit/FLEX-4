@@ -1,8 +1,10 @@
 Package: com.github.devnoname120.flexing
 Name: FLEX 4 Beta
 Pre-Depends: firmware (>= 15.0)
-Version: 1.0.0
+Version: 1.0.1
 Architecture: iphoneos-arm64
+Conflicts: libflex
+Replaces: libflex
 Description: FLEX 4 Beta runtime explorer and patch helper.
 Maintainer: DeerSpotter
 Author: DeerSpotter

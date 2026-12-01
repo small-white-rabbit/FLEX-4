@@ -192,6 +192,22 @@ jobs:
             echo "::error::Expected iphoneos-arm64e (roothide), got '$arch'. THEOS_PACKAGE_SCHEME=roothide did not take effect."
             exit 1
           fi
+          # This package bundles libFLEX.dylib and libFLEX.plist itself (aggregate.mk
+          # merges the libflex subproject into the top-level deb). A device that still
+          # has the standalone libflex package installed would otherwise fail with
+          # dpkg "trying to overwrite .../libFLEX.dylib, which is also in package
+          # libflex". Assert the takeover fields are present in the built deb so a
+          # future control edit cannot silently reintroduce the install failure.
+          conflicts=$(dpkg-deb -f "$deb" Conflicts || true)
+          replaces=$(dpkg-deb -f "$deb" Replaces || true)
+          case " $conflicts " in
+            *" libflex "*) echo "OK: Conflicts: $conflicts" ;;
+            *) echo "::error::deb control is missing 'Conflicts: libflex' (got '$conflicts')"; exit 1 ;;
+          esac
+          case " $replaces " in
+            *" libflex "*) echo "OK: Replaces: $replaces" ;;
+            *) echo "::error::deb control is missing 'Replaces: libflex' (got '$replaces')"; exit 1 ;;
+          esac
           dpkg-deb -c "$deb" > "$RUNNER_TEMP/deb-contents.txt"
           echo "Contents (first 40 entries):"
           head -40 "$RUNNER_TEMP/deb-contents.txt"
